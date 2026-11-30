@@ -71,8 +71,21 @@ type UploadResponse struct {
 //
 // The same applies to the other message types like DocumentMessage, just replace the struct type and Message field name.
 func (cli *Client) Upload(ctx context.Context, plaintext []byte, appInfo MediaType) (resp UploadResponse, err error) {
+	return cli.UploadWithMediaKey(ctx, plaintext, appInfo, random.Bytes(32))
+}
+
+// UploadWithMediaKey is [Upload] with a given 32-byte media key instead of a fresh one.
+//
+// A sticker pack message carries one media key for two files, the pack's zip (MediaStickerPack)
+// and its JPEG thumbnail (MediaStickerPackThumbnail), so the thumbnail is uploaded with the key
+// the zip's upload returned.
+func (cli *Client) UploadWithMediaKey(ctx context.Context, plaintext []byte, appInfo MediaType, mediaKey []byte) (resp UploadResponse, err error) {
+	if len(mediaKey) != 32 {
+		err = fmt.Errorf("media key must be 32 bytes, got %d", len(mediaKey))
+		return
+	}
 	resp.FileLength = uint64(len(plaintext))
-	resp.MediaKey = random.Bytes(32)
+	resp.MediaKey = mediaKey
 
 	plaintextSHA256 := sha256.Sum256(plaintext)
 	resp.FileSHA256 = plaintextSHA256[:]
