@@ -457,7 +457,11 @@ func (cli *Client) handleStatusNotification(ctx context.Context, node *waBinary.
 		cli.Log.Debugf("Status notifcation did not contain child with tag 'set'")
 		return
 	}
+	// An empty <set/> (an expired or hidden about) has no content.
 	status, ok := child.Content.([]byte)
+	if child.Content == nil {
+		status, ok = nil, true
+	}
 	if !ok {
 		cli.Log.Warnf("Set status notification has unexpected content (%T)", child.Content)
 		return
@@ -521,6 +525,8 @@ func (cli *Client) handleNotification(ctx context.Context, node *waBinary.Node) 
 		cli.handleMexNotification(ctx, node)
 	case "status":
 		cli.handleStatusNotification(ctx, node)
+	case "contacts":
+		cli.handleContactsNotification(ctx, node)
 	case "passkey_prologue_request":
 		cli.handlePasskeyNotification(ctx, node)
 	case "crsc_continuation":
@@ -537,4 +543,36 @@ func (cli *Client) handleNotification(ctx context.Context, node *waBinary.Node) 
 	default:
 		cli.Log.Debugf("Unhandled notification with type %s", notifType)
 	}
+}
+
+// handleContactsNotification handles a contact's number change (`modify`).
+// Other contacts notifications (`update`, `sync`) are ignored, as before.
+func (cli *Client) handleContactsNotification(ctx context.Context, node *waBinary.Node) {
+	children := node.GetChildren()
+	if len(children) == 0 || children[0].Tag != "modify" {
+		cli.Log.Debugf("Ignoring contacts notification without a modify child")
+		return
+	}
+	ag := children[0].AttrGetter()
+	evt := &events.ContactNumberChanged{
+		OldJID:    ag.JID("old"),
+		NewJID:    ag.JID("new"),
+		OldLID:    ag.OptionalJIDOrEmpty("old_lid"),
+		NewLID:    ag.OptionalJIDOrEmpty("new_lid"),
+		Timestamp: node.AttrGetter().UnixTime("t"),
+	}
+	if !ag.OK() {
+		cli.Log.Warnf("Contacts modify notification has invalid attributes: %v", ag.Errors)
+		return
+	}
+	if !evt.OldLID.IsEmpty() && !evt.NewLID.IsEmpty() {
+		err := cli.Store.LIDs.PutManyLIDMappings(ctx, []store.LIDMapping{
+			{LID: evt.OldLID, PN: evt.OldJID},
+			{LID: evt.NewLID, PN: evt.NewJID},
+		})
+		if err != nil {
+			cli.Log.Warnf("Failed to store LID mappings from a number change: %v", err)
+		}
+	}
+	cli.dispatchEvent(evt)
 }

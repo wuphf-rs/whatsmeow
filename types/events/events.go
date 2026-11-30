@@ -545,6 +545,18 @@ type UserAbout struct {
 	Timestamp time.Time // The timestamp when the status was changed.
 }
 
+// ContactNumberChanged is emitted when a contact changes their phone number
+// (a `<notification type="contacts"><modify old new old_lid new_lid/>`).
+// The LID-PN mappings are stored before it is dispatched when both LIDs are
+// present.
+type ContactNumberChanged struct {
+	OldJID    types.JID // The old phone-number JID.
+	NewJID    types.JID // The new phone-number JID.
+	OldLID    types.JID // The old LID, if the server sent one.
+	NewLID    types.JID // The new LID, if the server sent one.
+	Timestamp time.Time // When the number was changed.
+}
+
 // IdentityChange is emitted when another user changes their primary device.
 type IdentityChange struct {
 	JID       types.JID
