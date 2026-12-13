@@ -7,6 +7,7 @@
 package whatsmeow
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -28,7 +29,6 @@ import (
 	"go.mau.fi/whatsmeow/proto/waHistorySync"
 	"go.mau.fi/whatsmeow/proto/waMediaTransport"
 	"go.mau.fi/whatsmeow/proto/waServerSync"
-	"go.mau.fi/whatsmeow/socket"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/util/cbcutil"
 	"go.mau.fi/whatsmeow/util/hkdfutil"
@@ -46,6 +46,8 @@ const (
 	MediaDocument MediaType = "WhatsApp Document Keys"
 	MediaHistory  MediaType = "WhatsApp History Keys"
 	MediaAppState MediaType = "WhatsApp App State Keys"
+
+	MediaGroupHistory MediaType = "Group History"
 
 	MediaStickerPack          MediaType = "WhatsApp Sticker Pack Keys"
 	MediaStickerPackThumbnail MediaType = "WhatsApp Sticker Pack Thumbnail Keys"
@@ -88,6 +90,7 @@ var (
 	_ DownloadableMessage   = (*waE2E.StickerPackMessage)(nil)
 	_ DownloadableMessage   = (*waHistorySync.StickerMetadata)(nil)
 	_ DownloadableMessage   = (*waE2E.HistorySyncNotification)(nil)
+	_ DownloadableMessage   = (*waE2E.MessageHistoryBundle)(nil)
 	_ DownloadableMessage   = (*waServerSync.ExternalBlobReference)(nil)
 	_ DownloadableThumbnail = (*waE2E.ExtendedTextMessage)(nil)
 	_ DownloadableMessage   = (*types.StickerPackItem)(nil)
@@ -103,6 +106,7 @@ var classToMediaType = map[protoreflect.Name]MediaType{
 
 	"StickerPackMessage":      MediaStickerPack,
 	"HistorySyncNotification": MediaHistory,
+	"MessageHistoryBundle":    MediaGroupHistory,
 	"ExternalBlobReference":   MediaAppState,
 }
 
@@ -117,6 +121,8 @@ var mediaTypeToMMSType = map[MediaType]string{
 	MediaDocument: "document",
 	MediaHistory:  "md-msg-hist",
 	MediaAppState: "md-app-state",
+
+	MediaGroupHistory: "group-history",
 
 	MediaStickerPack:          "sticker-pack",
 	MediaStickerPackThumbnail: "thumbnail-sticker-pack",
@@ -161,7 +167,8 @@ func (cli *Client) DownloadThumbnail(ctx context.Context, msg DownloadableThumbn
 		encSHA256 := msg.GetThumbnailEncSHA256()
 		mediaKey := msg.GetMediaKey()
 		// TODO more proper check for unencrypted media? (also Download and DownloadToFile)
-		if encSHA256 == nil && mediaKey != nil {
+		if encSHA256 == nil || bytes.Equal(encSHA256, msg.GetThumbnailSHA256()) {
+			encSHA256 = nil
 			mediaKey = nil
 		}
 		return cli.DownloadMediaWithPath(
@@ -227,7 +234,8 @@ func (cli *Client) Download(ctx context.Context, msg DownloadableMessage) ([]byt
 	encSHA256 := msg.GetFileEncSHA256()
 	mediaKey := msg.GetMediaKey()
 	// TODO more proper check for unencrypted media? (also DownloadToFile)
-	if encSHA256 == nil && mediaKey != nil {
+	if encSHA256 == nil || bytes.Equal(encSHA256, msg.GetFileSHA256()) {
+		encSHA256 = nil
 		mediaKey = nil
 	}
 	return cli.DownloadMediaWithPath(
@@ -280,6 +288,8 @@ func (cli *Client) DownloadMediaWithPath(
 		data, err = cli.downloadAndDecrypt(ctx, mediaURL, mediaKey, mediaType, encFileHash, fileHash)
 		if err == nil ||
 			errors.Is(err, ErrInvalidMediaSHA256) ||
+			errors.Is(err, ErrInvalidMediaEncSHA256) ||
+			errors.Is(err, ErrInvalidMediaHMAC) ||
 			errors.Is(err, ErrMediaDownloadFailedWith403) ||
 			errors.Is(err, ErrMediaDownloadFailedWith404) ||
 			errors.Is(err, ErrMediaDownloadFailedWith410) ||
@@ -369,8 +379,8 @@ func (cli *Client) doMediaDownloadRequest(ctx context.Context, url string) (*htt
 	if err != nil {
 		return nil, fmt.Errorf("failed to prepare request: %w", err)
 	}
-	req.Header.Set("Origin", socket.Origin)
-	req.Header.Set("Referer", socket.Origin+"/")
+	req.Header.Set("Origin", cli.getMediaOrigin())
+	req.Header.Set("Referer", cli.getMediaOrigin()+"/")
 	if userAgent := cli.getUserAgent(); userAgent != "" {
 		req.Header.Set("User-Agent", cli.getUserAgent())
 	}
